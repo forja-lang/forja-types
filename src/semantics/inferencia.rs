@@ -555,6 +555,19 @@ impl TipoChecker {
                 }
                 self.retornos_metodos.get(metodo).cloned()
             }
+
+            // Llamada a un valor guardado (`m["k"](args)`): el tipo de retorno
+            // no se conoce; se infieren destinatario y argumentos.
+            Expresion::Invocar {
+                destinatario,
+                argumentos,
+            } => {
+                self.inferir_tipo_con_depth(destinatario, depth + 1);
+                for arg in argumentos {
+                    self.inferir_tipo_con_depth(arg, depth + 1);
+                }
+                None
+            }
         }
     }
 

@@ -1267,6 +1267,17 @@ impl PrestamoChecker {
                 }
                 None
             }
+
+            Expresion::Invocar {
+                destinatario,
+                argumentos,
+            } => {
+                self.analizar_expresion_con_depth(destinatario, depth + 1);
+                for arg in argumentos {
+                    self.analizar_expresion_con_depth(arg, depth + 1);
+                }
+                None
+            }
         }
     }
 }
