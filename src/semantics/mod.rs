@@ -512,6 +512,9 @@ pub struct PrestamoChecker {
     variantes_enum: HashMap<String, Vec<String>>,
     /// Nombres de funciones declaradas en el programa
     funciones: std::collections::HashSet<String>,
+    /// Alias de los módulos importados (`importar "std/websocket"` → `websocket`).
+    /// No son variables: `websocket.recibir(x)` es una llamada al módulo.
+    modulos: std::collections::HashSet<String>,
     /// Contador de ámbito actual para tracking de préstamos
     ambito_actual: usize,
     /// modo estricto. Sólo ahí `nuevo C()` tiene tipo conocido y
@@ -550,6 +553,7 @@ impl PrestamoChecker {
             contador_temporal: 0,
             variantes_enum: variantes_del_prelude(),
             funciones: std::collections::HashSet::new(),
+            modulos: std::collections::HashSet::new(),
             ambito_actual: 0,
             estricto: false,
         }
@@ -575,6 +579,15 @@ impl PrestamoChecker {
         for decl in &programa.declaraciones {
             if let Declaracion::Funcion { nombre, .. } = decl {
                 self.funciones.insert(nombre.clone());
+            }
+            // Los alias de módulo también se conocen antes de recorrer cuerpos:
+            // `main` puede usar `websocket.recibir(...)` y el `importar` está
+            // arriba, pero los cuerpos se analizan antes que las sentencias
+            // sueltas del nivel superior.
+            if let Declaracion::Importar(ruta) = decl {
+                if let Some(nombre_mod) = ruta.rsplit('/').next() {
+                    self.modulos.insert(nombre_mod.to_string());
+                }
             }
             // las variantes deben conocerse aunque se usen antes de su
             // declaración textual en el mismo programa.
@@ -865,6 +878,7 @@ impl PrestamoChecker {
                 // Registrar el nombre del módulo como variable en el scope
                 // para que "importar std/archivo" haga disponible "archivo.xxx()"
                 if let Some(nombre_mod) = ruta.rsplit('/').next() {
+                    self.modulos.insert(nombre_mod.to_string());
                     let _ = self.tabla.declarar(nombre_mod, false, 0, 0, None);
                 }
             }
@@ -905,6 +919,21 @@ impl PrestamoChecker {
     }
 
     /// Versión interna con control de profundidad para prevenir stack overflow.
+    /// ¿`e` es un alias de módulo? `modulo.fn(x)`/`modulo.CONST` llegan con el
+    /// módulo de receptor: un identificador desnudo que no es variable ni
+    /// función es el alias de un `importar` (el HIR no conserva los imports).
+    fn es_alias_de_modulo(&self, e: &Expresion) -> bool {
+        match e {
+            Expresion::Identificador { nombre, .. } => {
+                self.tabla.obtener(nombre).is_none()
+                    && !self.funciones.contains(nombre.as_str())
+                    && self.enum_de_variante(nombre).is_none()
+                    && nombre.chars().all(|c| c.is_alphanumeric() || c == '_')
+            }
+            _ => false,
+        }
+    }
+
     fn analizar_expresion_con_depth(&mut self, expr: &Expresion, depth: u32) -> Option<Tipo> {
         if depth > MAX_AST_PROFUNDIDAD {
             self.errores.push(ErrorForja::nuevo(
@@ -945,6 +974,12 @@ impl PrestamoChecker {
                 // las funciones pueden usarse como valores (callbacks) y
                 // las variantes de enum son constructoras, no variables.
                 if self.funciones.contains(nombre.as_str()) {
+                    return None;
+                }
+                // Alias de módulo: `websocket.recibir(x)` llega como método con
+                // el módulo de receptor. Declararlo en la tabla no alcanza porque
+                // los ámbitos de `coincidir`/`mientras` son tablas nuevas.
+                if self.modulos.contains(nombre.as_str()) {
                     return None;
                 }
                 if let Some(enum_nombre) = self.enum_de_variante(nombre) {
@@ -1021,7 +1056,9 @@ impl PrestamoChecker {
             }
 
             Expresion::AccesoMiembro { objeto, miembro: _ } => {
-                self.analizar_expresion_con_depth(objeto, depth + 1);
+                if !self.es_alias_de_modulo(objeto) {
+                    self.analizar_expresion_con_depth(objeto, depth + 1);
+                }
                 None
             }
 
@@ -1261,7 +1298,9 @@ impl PrestamoChecker {
             Expresion::LlamadaMetodo {
                 objeto, argumentos, ..
             } => {
-                self.analizar_expresion_con_depth(objeto, depth + 1);
+                if !self.es_alias_de_modulo(objeto) {
+                    self.analizar_expresion_con_depth(objeto, depth + 1);
+                }
                 for arg in argumentos {
                     self.analizar_expresion_con_depth(arg, depth + 1);
                 }
