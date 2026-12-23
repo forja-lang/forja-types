@@ -83,6 +83,7 @@ impl TipoChecker {
             } => {
                 let t_izq = self.inferir_tipo_con_depth(izquierda, depth + 1);
                 let t_der = self.inferir_tipo_con_depth(derecha, depth + 1);
+                self.chequear_binaria_constante(izquierda, operador, derecha);
                 self.verificar_binaria(t_izq, t_der, operador)
             }
 
@@ -233,6 +234,7 @@ impl TipoChecker {
                 // el índice de un arreglo devuelve su tipo elemento.
                 let t_obj = self.inferir_tipo_con_depth(objeto, depth + 1);
                 let _ = self.inferir_tipo_con_depth(indice, depth + 1);
+                self.chequear_indice_constante(objeto, indice);
                 match t_obj {
                     // Un `[]` vacío infiere `Arreglo(Nulo)` como marcador; el
                     // elemento es desconocido, no Nulo (si no, en --estricto

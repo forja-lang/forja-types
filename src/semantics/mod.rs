@@ -1364,6 +1364,9 @@ pub struct TipoChecker {
     /// modo estricto (`estricto: true` en `forja.yaml`). Por defecto
     /// `false`: el comportamiento permisivo histórico no cambia.
     estricto: bool,
+    /// Longitud de variables locales inicializadas con un arreglo literal y
+    /// que sólo se leen indexadas en el cuerpo de la función (modo estricto).
+    longitudes_arreglo: HashMap<String, usize>,
     /// nombres de funciones que no se declaran en el programa (builtins y
     /// nativas). Sólo se usan en modo estricto para no reportar falsos positivos.
     funciones_externas: std::collections::HashSet<String>,

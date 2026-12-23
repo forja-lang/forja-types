@@ -1,6 +1,329 @@
 use super::*;
 
+/// Recorre una expresión comprobando que `nombre` sólo aparezca como receptor
+/// directo de un `Index` (lectura indexada). Cualquier otro uso (llamada,
+/// método, argumento, alias) devuelve `false`.
+fn expr_solo_lee_indexado(e: &Expresion, nombre: &str) -> bool {
+    match e {
+        Expresion::Identificador { nombre: n, .. } => n != nombre,
+        Expresion::Grupo(x) => expr_solo_lee_indexado(x, nombre),
+        Expresion::Unaria { expr: x, .. } => expr_solo_lee_indexado(x, nombre),
+        Expresion::Binaria {
+            izquierda, derecha, ..
+        } => expr_solo_lee_indexado(izquierda, nombre) && expr_solo_lee_indexado(derecha, nombre),
+        Expresion::Ternario {
+            condicion,
+            si_verdadero,
+            si_falso,
+        } => {
+            expr_solo_lee_indexado(condicion, nombre)
+                && expr_solo_lee_indexado(si_verdadero, nombre)
+                && expr_solo_lee_indexado(si_falso, nombre)
+        }
+        Expresion::LlamadaFuncion {
+            nombre: funcion,
+            argumentos,
+        } => {
+            if funcion == nombre || funcion.starts_with(&format!("{nombre}.")) {
+                return false;
+            }
+            argumentos.iter().all(|a| expr_solo_lee_indexado(a, nombre))
+        }
+        Expresion::LlamadaMetodo {
+            objeto, argumentos, ..
+        } => {
+            // Llamar a un método sobre la variable puede mutarla.
+            if matches!(objeto.as_ref(), Expresion::Identificador { nombre: n, .. } if n == nombre)
+            {
+                return false;
+            }
+            expr_solo_lee_indexado(objeto, nombre)
+                && argumentos.iter().all(|a| expr_solo_lee_indexado(a, nombre))
+        }
+        Expresion::Index { objeto, indice } => {
+            let receptor_directo = match objeto.as_ref() {
+                Expresion::Identificador { nombre: n, .. } => n == nombre,
+                Expresion::Grupo(g) => matches!(
+                    g.as_ref(),
+                    Expresion::Identificador { nombre: n, .. } if n == nombre
+                ),
+                _ => false,
+            };
+            let objeto_valido = receptor_directo || expr_solo_lee_indexado(objeto, nombre);
+            objeto_valido && expr_solo_lee_indexado(indice, nombre)
+        }
+        Expresion::Arreglo(elementos) => {
+            elementos.iter().all(|x| expr_solo_lee_indexado(x, nombre))
+        }
+        Expresion::Mapa(pares) => pares
+            .iter()
+            .all(|(k, v)| expr_solo_lee_indexado(k, nombre) && expr_solo_lee_indexado(v, nombre)),
+        Expresion::Ok(x)
+        | Expresion::Error(x)
+        | Expresion::Algo(x)
+        | Expresion::Anterior(x)
+        | Expresion::Try(x) => expr_solo_lee_indexado(x, nombre),
+        Expresion::LiteralNumero(_)
+        | Expresion::LiteralDecimal(_)
+        | Expresion::LiteralTexto(_)
+        | Expresion::LiteralBooleano(_)
+        | Expresion::LiteralNulo
+        | Expresion::LiteralExacto(_, _)
+        | Expresion::Nada
+        | Expresion::Ninguno
+        | Expresion::Resultado => true,
+        // Cualquier construcción no prevista se considera insegura.
+        _ => false,
+    }
+}
+
+fn decl_solo_lee_indexado(d: &Declaracion, nombre: &str) -> bool {
+    match d {
+        Declaracion::Variable {
+            nombre: n, valor, ..
+        } => {
+            if n == nombre {
+                return false;
+            }
+            valor
+                .as_ref()
+                .is_none_or(|v| expr_solo_lee_indexado(v, nombre))
+        }
+        Declaracion::Asignacion {
+            nombre: n, valor, ..
+        } => {
+            if n == nombre {
+                return false;
+            }
+            expr_solo_lee_indexado(valor, nombre)
+        }
+        Declaracion::Si {
+            condicion,
+            bloque_verdadero,
+            bloque_falso,
+        } => {
+            expr_solo_lee_indexado(condicion, nombre)
+                && bloque_verdadero
+                    .iter()
+                    .all(|s| decl_solo_lee_indexado(s, nombre))
+                && bloque_falso
+                    .as_ref()
+                    .is_none_or(|b| b.iter().all(|s| decl_solo_lee_indexado(s, nombre)))
+        }
+        Declaracion::Mientras { condicion, bloque } => {
+            expr_solo_lee_indexado(condicion, nombre)
+                && bloque.iter().all(|s| decl_solo_lee_indexado(s, nombre))
+        }
+        Declaracion::Repetir { cantidad, bloque } => {
+            expr_solo_lee_indexado(cantidad, nombre)
+                && bloque.iter().all(|s| decl_solo_lee_indexado(s, nombre))
+        }
+        Declaracion::Cuando {
+            condicion, cuerpo, ..
+        } => {
+            expr_solo_lee_indexado(condicion, nombre)
+                && cuerpo.iter().all(|s| decl_solo_lee_indexado(s, nombre))
+        }
+        Declaracion::Retornar { valor } => valor
+            .as_ref()
+            .is_none_or(|v| expr_solo_lee_indexado(v, nombre)),
+        Declaracion::Expresion(e) => expr_solo_lee_indexado(e, nombre),
+        Declaracion::LlamadaFuncion {
+            nombre: funcion,
+            argumentos,
+        } => {
+            if funcion == nombre || funcion.starts_with(&format!("{nombre}.")) {
+                return false;
+            }
+            argumentos.iter().all(|a| expr_solo_lee_indexado(a, nombre))
+        }
+        Declaracion::Para {
+            inicializacion,
+            condicion,
+            incremento,
+            bloque,
+        } => {
+            inicializacion
+                .as_ref()
+                .is_none_or(|i| decl_solo_lee_indexado(i, nombre))
+                && condicion
+                    .as_ref()
+                    .is_none_or(|c| expr_solo_lee_indexado(c, nombre))
+                && incremento
+                    .as_ref()
+                    .is_none_or(|i| decl_solo_lee_indexado(i, nombre))
+                && bloque.iter().all(|s| decl_solo_lee_indexado(s, nombre))
+        }
+        // Los enums (incluido el prelude) no tocan variables.
+        Declaracion::Enum { .. } => true,
+        // Una función o método puede mutar la variable global: se revisa su
+        // cuerpo; si tiene un parámetro con el mismo nombre, se ignora.
+        Declaracion::Funcion {
+            parametros, cuerpo, ..
+        } => {
+            if parametros.iter().any(|p| p.nombre == nombre) {
+                return false;
+            }
+            cuerpo.iter().all(|s| decl_solo_lee_indexado(s, nombre))
+        }
+        _ => false,
+    }
+}
+
+/// Longitudes de variables locales inicializadas con arreglo literal y que
+/// sólo se leen indexadas en todo el cuerpo (nunca se mutan ni se aliasan).
+pub(crate) fn longitudes_de_arreglos_inmutables(
+    cuerpo: &[Declaracion],
+) -> std::collections::HashMap<String, usize> {
+    let mut out = std::collections::HashMap::new();
+    for (i, decl) in cuerpo.iter().enumerate() {
+        let Declaracion::Variable {
+            nombre,
+            valor: Some(Expresion::Arreglo(elementos)),
+            ..
+        } = decl
+        else {
+            continue;
+        };
+        if elementos.is_empty() {
+            continue;
+        }
+        let duplicada = cuerpo.iter().enumerate().any(|(j, otra)| {
+            j != i && matches!(otra, Declaracion::Variable { nombre: n, .. } if n == nombre)
+        });
+        if duplicada {
+            continue;
+        }
+        let solo_lectura = cuerpo
+            .iter()
+            .enumerate()
+            .all(|(j, otra)| j == i || decl_solo_lee_indexado(otra, nombre));
+        if solo_lectura {
+            out.insert(nombre.clone(), elementos.len());
+        }
+    }
+    out
+}
+
 impl TipoChecker {
+    /// Valor de una expresión constante entera: literales, paréntesis,
+    /// negación y aritmética. `None` si no es constante o si desborda `i64`.
+    pub(crate) fn constante_entera(expr: &Expresion) -> Option<i64> {
+        match expr {
+            Expresion::LiteralNumero(n) => Some(*n),
+            Expresion::Grupo(e) => Self::constante_entera(e),
+            Expresion::Unaria {
+                operador: OperadorUnario::Negar,
+                expr,
+            } => Self::constante_entera(expr).and_then(i64::checked_neg),
+            Expresion::Binaria {
+                izquierda,
+                operador,
+                derecha,
+            } => {
+                let a = Self::constante_entera(izquierda)?;
+                let b = Self::constante_entera(derecha)?;
+                match operador {
+                    Operador::Suma => a.checked_add(b),
+                    Operador::Resta => a.checked_sub(b),
+                    Operador::Multiplicacion => a.checked_mul(b),
+                    Operador::Division if b != 0 => a.checked_div(b),
+                    Operador::Modulo if b != 0 => a.checked_rem(b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// En modo estricto, rechaza constantes que desbordan `i64` o dividen por 0.
+    pub(crate) fn chequear_binaria_constante(
+        &mut self,
+        izquierda: &Expresion,
+        operador: &Operador,
+        derecha: &Expresion,
+    ) {
+        if !self.estricto {
+            return;
+        }
+        let (Some(a), Some(b)) = (
+            Self::constante_entera(izquierda),
+            Self::constante_entera(derecha),
+        ) else {
+            return;
+        };
+        match operador {
+            Operador::Suma | Operador::Resta | Operador::Multiplicacion => {
+                let resultado = match operador {
+                    Operador::Suma => a.checked_add(b),
+                    Operador::Resta => a.checked_sub(b),
+                    _ => a.checked_mul(b),
+                };
+                if resultado.is_none() {
+                    self.error_estricto(
+                        format!(
+                            "La operación constante {a} {:?} {b} desborda Entero (i64)",
+                            operador
+                        ),
+                        "Usá valores dentro del rango de Entero o aritmética con chequeo.",
+                    );
+                }
+            }
+            Operador::Division | Operador::Modulo => {
+                if b == 0 {
+                    self.error_estricto(
+                        "División por cero en una expresión constante".to_string(),
+                        "Asegurá que el divisor no sea 0.",
+                    );
+                } else {
+                    let resultado = if matches!(operador, Operador::Division) {
+                        a.checked_div(b)
+                    } else {
+                        a.checked_rem(b)
+                    };
+                    if resultado.is_none() {
+                        self.error_estricto(
+                            format!(
+                                "La operación constante {a} {:?} {b} desborda Entero (i64)",
+                                operador
+                            ),
+                            "Usá valores dentro del rango de Entero.",
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// En modo estricto, rechaza un índice constante fuera del arreglo literal.
+    pub(crate) fn chequear_indice_constante(&mut self, objeto: &Expresion, indice: &Expresion) {
+        if !self.estricto {
+            return;
+        }
+        let objeto = match objeto {
+            Expresion::Grupo(e) => e.as_ref(),
+            otro => otro,
+        };
+        let largo = match objeto {
+            Expresion::Arreglo(elementos) if !elementos.is_empty() => elementos.len(),
+            Expresion::Identificador { nombre, .. } => match self.longitudes_arreglo.get(nombre) {
+                Some(largo) => *largo,
+                None => return,
+            },
+            _ => return,
+        };
+        let Some(i) = Self::constante_entera(indice) else {
+            return;
+        };
+        if i < 0 || i as usize >= largo {
+            self.error_estricto(
+                format!("Índice constante {i} fuera de rango para un arreglo de {largo} elementos"),
+                "Usá un índice entre 0 y la longitud del arreglo menos 1.",
+            );
+        }
+    }
+
     /// infiere el tipo de retorno del cuerpo de una función. Aísla la
     /// inferencia (no reporta errores) y unifica los tipos de los `retornar`.
     pub(crate) fn inferir_retorno_de_cuerpo(
@@ -326,7 +649,15 @@ impl TipoChecker {
                 }
                 // Analizar cuerpo (ya no en postcondición)
                 self.en_postcondicion = false;
+                let longitudes = if self.estricto {
+                    longitudes_de_arreglos_inmutables(cuerpo)
+                } else {
+                    std::collections::HashMap::new()
+                };
+                let longitudes_previas =
+                    std::mem::replace(&mut self.longitudes_arreglo, longitudes);
                 self.analizar_declaraciones(cuerpo);
+                self.longitudes_arreglo = longitudes_previas;
                 self.profundidad_funcion = self.profundidad_funcion.saturating_sub(1);
                 self.tabla.salir_ambito();
                 // Restaurar tipo de retorno anterior

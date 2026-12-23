@@ -19,6 +19,7 @@ impl TipoChecker {
             linea_actual: 1,
             columna_actual: 1,
             estricto: false,
+            longitudes_arreglo: std::collections::HashMap::new(),
             funciones_externas: std::collections::HashSet::new(),
             exigir_funciones_declaradas: false,
         }
@@ -215,7 +216,14 @@ impl TipoChecker {
         // dependencias entre funciones.
         self.inferir_retornos_funciones(&programa.declaraciones);
         // Pasada 2: inferir tipos en declaraciones
+        let longitudes = if self.estricto {
+            crate::semantics::analisis::longitudes_de_arreglos_inmutables(&programa.declaraciones)
+        } else {
+            std::collections::HashMap::new()
+        };
+        let longitudes_previas = std::mem::replace(&mut self.longitudes_arreglo, longitudes);
         self.analizar_declaraciones(&programa.declaraciones);
+        self.longitudes_arreglo = longitudes_previas;
 
         if self.errores.is_empty() {
             Ok(())
