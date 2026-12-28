@@ -328,7 +328,7 @@ impl TablaSimbolos {
                 linea,
                 columna,
                 &format!("No se puede mutar '{}' porque es inmutable.", nombre),
-                "Declará la variable como 'variable mut' si necesitas modificarla.",
+                "Declarala con 'variable' (es mutable) en lugar de 'constante'.",
             ));
         }
 
@@ -440,7 +440,7 @@ impl TablaSimbolos {
                 linea,
                 columna,
                 &format!("No se puede modificar '{}' porque es inmutable.", nombre),
-                "Usá 'variable mut' para declarar una variable mutable.",
+                "Usá 'variable' (mutable) en lugar de 'constante'.",
             ));
         }
 
